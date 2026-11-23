@@ -79,6 +79,10 @@ class Availability(BaseModel):
 class FcmToken(BaseModel):
     fcm_token: str
 
+class DeleteAccounts(BaseModel):
+    emails: list[EmailStr] = Field(default_factory=list)
+    phones: list[str] = Field(default_factory=list)
+
 class SOS(Location):
     message: str = Field(default="Emergency assistance needed", max_length=500)
 
@@ -322,6 +326,31 @@ def dashboard_alerts(limit: int=100):
       (SELECT count(*) FROM users r WHERE r.verified AND r.available AND r.location IS NOT NULL AND r.id<>a.user_id AND ST_DWithin(r.location,a.location,3000)) responder_count
       FROM alerts a JOIN users u ON u.id=a.user_id ORDER BY a.created_at DESC LIMIT :n"""), {"n":min(limit,500)}).mappings().all()
     return [dict(x) for x in rows]
+
+@app.post("/admin/delete-accounts")
+def admin_delete_accounts(body: DeleteAccounts, user=Depends(current_user)):
+    allowed = {
+        e.strip().lower()
+        for e in os.getenv("ADMIN_EMAILS", "smsverify@resqmesh-demo.org").split(",")
+        if e.strip()
+    }
+    if user["email"].lower() not in allowed:
+        raise HTTPException(403, "Admin access required")
+    emails = sorted({str(e).lower() for e in body.emails})
+    phones = sorted({p.strip() for p in body.phones if p.strip()})
+    if not emails and not phones:
+        raise HTTPException(400, "Provide emails or phones")
+    with db() as s:
+        s.execute(text("""DELETE FROM alerts WHERE user_id IN (
+          SELECT id FROM users WHERE email = ANY(CAST(:e AS text[])) OR phone = ANY(CAST(:p AS text[])))"""),
+          {"e": emails, "p": phones})
+        deleted = s.execute(text("""DELETE FROM users
+          WHERE email = ANY(CAST(:e AS text[])) OR phone = ANY(CAST(:p AS text[]))"""),
+          {"e": emails, "p": phones}).rowcount
+        s.execute(text("DELETE FROM otps WHERE email = ANY(CAST(:e AS text[]))"), {"e": emails})
+        s.execute(text("DELETE FROM phone_otp_codes WHERE email = ANY(CAST(:e AS text[]))"), {"e": emails})
+        s.execute(text("DELETE FROM phone_otps WHERE email = ANY(CAST(:e AS text[]))"), {"e": emails})
+    return {"ok": True, "deleted": deleted, "emails": emails, "phones": phones}
 
 @app.get("/dashboard/responders")
 def dashboard_responders():
