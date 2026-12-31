@@ -81,3 +81,11 @@ td small { margin-top: 4px; color: #9aa2b1; font-size: 9px; }
 .footer-note { display: flex; justify-content: space-between; gap: 15px; padding: 19px 3px 0; color: #a0a6b2; font-size: 9px; }
 @media (max-width: 900px) { .sidebar { width: 205px; }.main-panel { margin-left: 205px; padding: 0 25px 25px; } }
 @media (max-width: 650px) { .sidebar { position: static; width: auto; height: auto; padding: 14px 16px; border-right: 0; border-bottom: 1px solid #e9ebf0; }.workspace-label, .sidebar-bottom { display: none; }.nav-list { display: flex; margin-top: 14px; overflow: auto; }.nav-item { min-width: max-content; }.main-panel { margin-left: 0; padding: 0 15px 22px; }.topbar { min-height: 80px; }.updated-label { display: none; }.welcome-row { align-items: flex-start; flex-direction: column; }.metric-grid { grid-template-columns: 1fr; gap: 10px; }.metric-card { min-height: 112px; }.footer-note { flex-direction: column; } }
+.public-home { min-height: 100vh; background: #f7f8fb; color: #18233c; }
+.public-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px max(24px, 6vw); border-bottom: 1px solid #e1e5ed; background: white; }
+.public-brand { display: inline-flex; align-items: center; gap: 10px; color: #18233c; font-size: 22px; font-weight: 800; text-decoration: none; }
+.public-admin { display: inline-block; padding: 11px 16px; border-radius: 9px; background: #b82f43; color: white; font-size: 14px; font-weight: 700; text-decoration: none; }
+.public-admin:hover { background: #982337; }
+.public-hero { max-width: 900px; margin: 0 auto; padding: clamp(70px, 15vh, 180px) 24px; }
+.public-hero h1 { margin: 12px 0; font-size: clamp(48px, 9vw, 92px); letter-spacing: -.06em; line-height: 1; }
+.public-hero > p:not(.eyebrow) { margin: 16px 0 28px; color: #58647b; font-size: 18px; }
