@@ -242,7 +242,10 @@ fun ProfileTab(user: User, location: android.location.Location?, onLogout: () ->
             Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
 
             InfoRow("Phone") {
-                Text("+91 ${user.phone}", color = Navy, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                Text(
+                    if (user.phone.startsWith("+")) user.phone else "+91 ${user.phone}",
+                    color = Navy, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, fontSize = 16.sp
+                )
             }
             InfoRow("Location") {
                 Text(
@@ -342,14 +345,14 @@ private fun SettingsRow(label: String, onClick: (() -> Unit)? = null) {
 private fun AboutDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("ResQNet (ResQMesh)", color = Navy, fontWeight = FontWeight.Bold) },
+        title = { Text("ResQNet", color = Navy, fontWeight = FontWeight.Bold) },
         text = {
             Column {
                 Text("Emergency response at your fingertips.", color = Navy, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                 Spacer(Modifier.height(10.dp))
                 Text("When someone sends an SOS, ResQNet alerts trained responders nearby — doctors, nurses, paramedics and CPR volunteers — using every connection available:", color = Slate, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
-                Text("🌐 Internet → instant push alerts via the ResQMesh server\n📱 Mobile signal → direct SMS to responders\n🔵 No signal → Bluetooth mesh hops the SOS phone-to-phone", color = Slate, fontSize = 14.sp)
+                Text("🌐 Internet → push alerts via the ResQNet server\n📱 Mobile signal → SMS to responders\n🔵 Bluetooth relay → currently unavailable", color = Slate, fontSize = 14.sp)
                 Spacer(Modifier.height(10.dp))
                 Text("Version 1.0", color = Slate, fontSize = 12.sp)
             }

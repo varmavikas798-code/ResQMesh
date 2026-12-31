@@ -19,8 +19,23 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql+psycopg://resqmesh:${POSTGRES_PASSWORD:-resqmesh_demo}@db:5432/resqmesh
-      JWT_SECRET: ${JWT_SECRET:-resqmesh-local-demo-secret-change-before-deployment}
-      DEMO_OTP: ${DEMO_OTP:-123456}
+      JWT_SECRET: ${JWT_SECRET:?Set a random JWT_SECRET of at least 32 characters}
+      RESQMESH_DEMO_MODE: ${RESQMESH_DEMO_MODE:-false}
+      DASHBOARD_API_KEY: ${DASHBOARD_API_KEY:-}
+      DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-+91}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMS_PROVIDER: ${SMS_PROVIDER:-textbelt}
+      TEXTBELT_API_KEY: ${TEXTBELT_API_KEY:-textbelt}
+      FAST2SMS_API_KEY: ${FAST2SMS_API_KEY:-}
+      FAST2SMS_ROUTE: ${FAST2SMS_ROUTE:-otp}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${FIREBASE_SERVICE_ACCOUNT_JSON:-}
       CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
     ports:
       - "${API_PORT:-8000}:8000"

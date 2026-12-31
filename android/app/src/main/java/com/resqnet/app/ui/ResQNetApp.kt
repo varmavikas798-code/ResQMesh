@@ -1,10 +1,5 @@
 package com.resqnet.app.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.telephony.SmsManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -18,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import com.resqnet.app.data.AppUpdater
 import com.resqnet.app.data.AuthSession
 import com.resqnet.app.data.ResQApi
@@ -45,15 +39,13 @@ fun ResQNetApp() {
     val scope = rememberCoroutineScope()
     var screen by remember { mutableStateOf(Screen.Splash) }
     var pending by remember { mutableStateOf<User?>(null) }
-    var pendingOtp by remember { mutableStateOf("") }
+    var pendingEmailOtp by remember { mutableStateOf("") }
     var user by remember { mutableStateOf(store.getUser()) }
     var authToken by remember { mutableStateOf(store.getAuthToken()) }
     var authBusy by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var phoneCodeSent by remember { mutableStateOf(false) }
     var demoPhoneOtp by remember { mutableStateOf<String?>(null) }
-    var firebaseVerificationId by remember { mutableStateOf<String?>(null) }
-    var pendingPhone by remember { mutableStateOf<String?>(null) }
     var appUpdate by remember { mutableStateOf<AppUpdater.Update?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf<String?>(null) }
@@ -63,27 +55,13 @@ fun ResQNetApp() {
         authError = null
         try {
             val token = authToken ?: throw IllegalStateException("Account is not signed in")
-            val code = ResQApi.requestSmsOtp(token, number)
-            val manager = context.getSystemService(SmsManager::class.java)
-                ?: throw IllegalStateException("SMS is not available on this device")
-            manager.sendTextMessage(number, null, "ResQNet verification code: $code. Do not share this code.", null, null)
+            demoPhoneOtp = ResQApi.requestSmsOtp(token, number)
             phoneCodeSent = true
-            demoPhoneOtp = null
-            firebaseVerificationId = null
         } catch (error: Exception) {
-            authError = error.message ?: "Could not send the verification SMS."
+            authError = error.message ?: "Could not send the verification code."
         } finally {
             authBusy = false
         }
-    }
-
-    val smsPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        val number = pendingPhone
-        if (granted && number != null) scope.launch { sendVerificationSms(number) }
-        else if (!granted) authError = "SMS permission is required to verify your number."
-        pendingPhone = null
     }
 
     // Push readiness must survive a sleeping free-tier server: read the FCM
@@ -128,7 +106,6 @@ fun ResQNetApp() {
         scope.launch { syncFcmToken(session.token) }
         phoneCodeSent = false
         demoPhoneOtp = null
-        firebaseVerificationId = null
         screen = if (session.user.phoneVerified) Screen.Main else Screen.PhoneVerify
     }
 
@@ -207,7 +184,8 @@ fun ResQNetApp() {
                 authBusy = true
                 scope.launch {
                     try {
-                        pendingOtp = ResQApi.register(candidate)
+                        val codes = ResQApi.register(candidate)
+                        pendingEmailOtp = codes.emailOtp
                         screen = Screen.Otp
                     } catch (error: Exception) {
                         authError = error.message ?: "Registration failed. Check the server connection."
@@ -220,18 +198,17 @@ fun ResQNetApp() {
         )
 
         Screen.Otp -> OtpScreen(
-            phone = pending?.phone ?: "",
-            expectedOtp = pendingOtp,
+            expectedEmailOtp = pendingEmailOtp,
             busy = authBusy,
             serverError = authError,
-            onVerified = { code ->
+            onVerified = { emailCode ->
                 val candidate = pending
                 if (candidate != null) {
                     authBusy = true
                     authError = null
                     scope.launch {
                         try {
-                            saveSession(ResQApi.verify(candidate.email, code))
+                            saveSession(ResQApi.verify(candidate.email, emailCode, ""))
                         } catch (error: Exception) {
                             authError = error.message ?: "Verification failed."
                         } finally {
@@ -246,7 +223,8 @@ fun ResQNetApp() {
                     authError = null
                     scope.launch {
                         try {
-                            pendingOtp = ResQApi.register(candidate)
+                            val codes = ResQApi.register(candidate)
+                            pendingEmailOtp = codes.emailOtp
                         } catch (error: Exception) {
                             authError = error.message ?: "Could not resend the code."
                         } finally {
@@ -285,18 +263,13 @@ fun ResQNetApp() {
 
         Screen.PhoneVerify -> PhoneVerifyScreen(
             phone = user?.phone ?: "",
-            demoOtp = null,
+            demoOtp = demoPhoneOtp,
             codeSent = phoneCodeSent,
             busy = authBusy,
             serverError = authError,
             onSendCode = { number ->
                 authError = null
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
-                    scope.launch { sendVerificationSms(number) }
-                } else {
-                    pendingPhone = number
-                    smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
-                }
+                scope.launch { sendVerificationSms(number) }
             },
             onVerify = { code ->
                 authBusy = true
@@ -309,7 +282,6 @@ fun ResQNetApp() {
                         user = verified
                         phoneCodeSent = false
                         demoPhoneOtp = null
-                        firebaseVerificationId = null
                         screen = Screen.Main
                     } catch (error: Exception) {
                         authError = error.message ?: "Verification failed."
@@ -326,12 +298,18 @@ fun ResQNetApp() {
             authToken = authToken,
             accountSyncError = authError,
             onLogout = {
+                val previousToken = authToken
+                if (previousToken != null) scope.launch { runCatching { ResQApi.unregisterFcm(previousToken) } }
                 store.logout()
+                authToken = null
+                com.resqnet.app.data.SosTrackingService.stop(context)
+                context.stopService(android.content.Intent(context, com.resqnet.app.data.EmergencyListenerService::class.java))
                 screen = Screen.Login
             },
             onSessionExpired = {
                 authError = "Session expired — please sign in again."
                 store.logout()
+                authToken = null
                 screen = Screen.Login
             }
         )

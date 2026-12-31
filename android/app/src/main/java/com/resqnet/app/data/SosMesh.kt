@@ -31,6 +31,9 @@ import kotlin.math.roundToInt
  * txPower byte carries the remaining hop count offset by 200.
  */
 object SosMesh {
+    // Legacy advertisements have no authentication or replay protection. Keep
+    // dispatch disabled until a trusted mesh protocol is provisioned.
+    private const val LEGACY_MESH_ENABLED = false
     val SOS_UUID: UUID = UUID.fromString("52455351-4D45-5348-0000-000000000001")
     const val MANUFACTURER_ID = 0x004C
     const val HOPS_MAX = 7
@@ -78,12 +81,16 @@ object SosMesh {
     fun decodeBeacon(payload: ByteArray?): Triple<Double, Double, Int>? {
         if (payload == null || payload.size < 23) return null
         if (payload[0] != 0x02.toByte() || payload[1] != 0x15.toByte()) return null
+        val uuid = java.nio.ByteBuffer.wrap(payload, 2, 16)
+        if (UUID(uuid.long, uuid.long) != SOS_UUID) return null
         val major = ((payload[18].toInt() and 0xFF) shl 8) or (payload[19].toInt() and 0xFF)
         val minor = ((payload[20].toInt() and 0xFF) shl 8) or (payload[21].toInt() and 0xFF)
         val raw = payload[22].toInt() and 0xFF
-        val hops = if (raw in (HOPS_OFFSET + 1)..(HOPS_OFFSET + HOPS_MAX)) raw - HOPS_OFFSET else 2
+        if (raw !in (HOPS_OFFSET + 1)..(HOPS_OFFSET + HOPS_MAX)) return null
+        val hops = raw - HOPS_OFFSET
         val latitude = (major - 9000) / 100.0
         val longitude = (minor - 18000) / 100.0
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return null
         return Triple(latitude, longitude, hops)
     }
 
@@ -95,6 +102,7 @@ object SosMesh {
         hops: Int = HOPS_MAX,
         durationMs: Long = 10 * 60 * 1000L
     ) {
+        if (!LEGACY_MESH_ENABLED) return
         try {
             val bluetooth = adapter(context) ?: return
             if (!bluetooth.isEnabled) return
@@ -121,6 +129,7 @@ object SosMesh {
 
     /** Responder side: listen for BLE SOS beacons (works with zero network). */
     fun startListening(context: Context) {
+        if (!LEGACY_MESH_ENABLED) return
         try {
             appContext = context.applicationContext
             val bluetooth = adapter(context) ?: return
@@ -150,8 +159,9 @@ object SosMesh {
         }
     }
 
-    /** Shared beacon-handling path used by the BLE scanner and the emulator test hook. */
+    /** Shared beacon-handling path used by the BLE scanner. */
     fun onBeaconPayload(context: Context, payload: ByteArray?) {
+        if (!LEGACY_MESH_ENABLED) return
         val (latitude, longitude, hops) = decode(payload) ?: run { Log.d("ResQMesh", "decode failed: payload=${payload?.size}"); return }
         val major = ((latitude * 100).roundToInt() + 9000)
         val minor = ((longitude * 100).roundToInt() + 18000)

@@ -62,5 +62,7 @@ class SessionStore(context: Context) {
 
     fun logout() {
         loggedIn = false
+        clearAuthToken()
+        prefs.edit().remove("password").apply()
     }
 }

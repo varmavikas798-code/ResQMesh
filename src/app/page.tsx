@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import Image from "next/image";
 
 type Row = Record<string, unknown>;
 type DashboardData = { alerts: Row[]; responders: Row[]; updatedAt: string; error?: string };
@@ -42,6 +44,7 @@ function date(value: unknown) {
 
 function statusTone(value: string) {
   const normalized = value.toLowerCase();
+  if (["unavailable", "inactive", "not available"].includes(normalized)) return "neutral";
   if (["active", "available", "resolved", "accepted", "completed"].some((word) => normalized.includes(word))) return "good";
   if (["pending", "open", "sent", "new"].some((word) => normalized.includes(word))) return "pending";
   return "neutral";
@@ -81,9 +84,9 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    void refresh();
+    const initial = window.setTimeout(() => void refresh(), 0);
     const timer = window.setInterval(() => void refresh(true), 15_000);
-    return () => window.clearInterval(timer);
+    return () => { window.clearTimeout(initial); window.clearInterval(timer); };
   }, [refresh]);
 
   const pendingAlerts = useMemo(() => data?.alerts.filter((item) => {
@@ -94,15 +97,12 @@ export default function HomePage() {
   return (
     <main className="dashboard-shell">
       <aside className="sidebar">
-        <a className="brand" href="/" aria-label="ResQNet home">
+        <Link className="brand" href="/" aria-label="ResQNet home">
           <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 48 48" role="img">
-              <path fill="none" stroke="#fff" d="M24 6 9 12v12c0 10 7 17 15 20 8-3 15-10 15-20V12L24 6Z" />
-              <path fill="none" stroke="#fff" d="M14 25h6l3-7 3 14 3-7h5" />
-            </svg>
+            <Image src="/resqnet-logo.svg" width={38} height={38} alt="" unoptimized />
           </span>
           <span className="wordmark"><span>ResQ</span><span>Net</span></span>
-        </a>
+        </Link>
         <div className="workspace-label">EMERGENCY RESPONSE</div>
         <nav className="nav-list" aria-label="Dashboard navigation">
           <button className={`nav-item ${activeSection === "overview" ? "active" : ""}`} aria-current={activeSection === "overview" ? "page" : undefined} onClick={() => navigateTo("overview")}><span className="nav-icon">⌂</span>Overview</button>

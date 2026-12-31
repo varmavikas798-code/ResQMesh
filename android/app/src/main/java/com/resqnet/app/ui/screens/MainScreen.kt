@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -83,6 +85,7 @@ import com.resqnet.app.data.EmergencyStore
 import com.resqnet.app.data.SosMesh
 import com.resqnet.app.data.SosResponder
 import com.resqnet.app.data.SosSms
+import com.resqnet.app.data.SosTrackingService
 import com.resqnet.app.data.User
 import com.resqnet.app.data.ResQApi
 import com.resqnet.app.data.ResponderCache
@@ -114,6 +117,15 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 }
 
 @Suppress("MissingPermission")
+private fun hasInternet(context: Context): Boolean = try {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val network = manager.activeNetwork
+    val capabilities = network?.let { manager.getNetworkCapabilities(it) }
+    capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+} catch (_: Exception) {
+    false
+}
+
 private fun fetchCurrentLocation(context: Context, onResult: (Location?) -> Unit) {
     val fused = LocationServices.getFusedLocationProviderClient(context)
     val handler = Handler(Looper.getMainLooper())
@@ -618,67 +630,108 @@ private fun HomeTab(
                         sendingSos = true
                         scope.launch {
                             val current = location
-                            try {
-                                if (current == null) throw IllegalStateException("Location is no longer available. Refresh it and try again.")
-                                val token = authToken ?: throw IllegalStateException("Account is still syncing. Try again in a moment.")
-                                val sosResult = ResQApi.createSos(token, current.latitude, current.longitude)
-                                sosResponders = sosResult.responders
-                                sosMessage = "Nearby responders found: ${sosResult.notified}. ${sosResult.delivery}."
-                                // Layer 2 — SMS fallback: also text every responder's phone directly
-                                val smsTargets = sosResult.responders.map { it.phone }.filter { it.isNotBlank() }
-                                ResponderCache.save(context, smsTargets)
-                                if (smsTargets.isNotEmpty()) {
-                                    val canSend = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-                                    val unavailable = SosSms.smsUnavailableReason(context)
-                                    if (unavailable != null) {
-                                        sosMessage += " $unavailable"
-                                    } else if (canSend) {
-                                        val sent = SosSms.send(context, smsTargets, user.name, current.latitude, current.longitude)
-                                        sosMessage += " SMS sent to $sent responder(s)."
-                                     } else {
-                                         smsPendingTargets = smsTargets
-                                         smsPendingLocation = current.latitude to current.longitude
-                                         sosMessage += " SMS backup needs permission."
-                                         smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
-                                     }
-                                 }
-                                 // Layer 3 — Bluetooth mesh broadcast: SOS beacon works with no network
-                                 if (meshReady) {
-                                     SosMesh.startAdvertising(context, current.latitude, current.longitude)
-                                     sosMessage += " Bluetooth SOS beacon active for 10 min."
-                                 }
-                                 sosSucceeded = true
-                                sosOffline = false
-                                val time = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date())
-                                val coordinates = "%.5f, %.5f".format(Locale.US, current.latitude, current.longitude)
-                                onSosSent(AlertRecord("SOS request", coordinates, time, "Saved to server"))
-                            } catch (error: Exception) {
+                            val sosId = SosSms.newSosId()
+                            val online = hasInternet(context)
+
+                            // No internet: use the SIM to text the saved responders the live GPS
+                            // location first. No server call is made in this path.
+                            fun sendOfflineSmsFirst(offlineLocation: Location?) {
                                 sosSucceeded = false
                                 sosOffline = true
                                 sosResponders = emptyList()
                                 sosMessage = "No internet — offline SOS is active. "
-                                val offlineLocation = location
-                                if (offlineLocation != null && meshReady) {
-                                    SosMesh.startAdvertising(context, offlineLocation.latitude, offlineLocation.longitude)
-                                    sosMessage += "Bluetooth SOS beacon broadcasting your location for 10 min. "
-                                }
                                 val cachedPhones = ResponderCache.load(context)
-                                if (cachedPhones.isNotEmpty()) {
+                                if (offlineLocation != null) {
                                     val canSend = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
                                     val unavailable = SosSms.smsUnavailableReason(context)
-                                    if (unavailable != null) {
+                                    if (cachedPhones.isEmpty()) {
+                                        sosMessage += "No cached responder numbers yet — connect once to save them."
+                                    } else if (unavailable != null) {
                                         sosMessage += " $unavailable"
                                     } else if (canSend) {
-                                        val sent = SosSms.send(context, cachedPhones, user.name, offlineLocation?.latitude ?: 0.0, offlineLocation?.longitude ?: 0.0)
+                                        val sent = SosSms.send(context, cachedPhones, user.name, offlineLocation.latitude, offlineLocation.longitude, sosId)
                                         sosMessage += "Offline SMS sent to $sent cached responder(s)."
                                     } else {
                                         smsPendingTargets = cachedPhones
-                                        smsPendingLocation = offlineLocation?.latitude?.let { it to (offlineLocation.longitude) }
+                                        smsPendingLocation = offlineLocation.latitude to offlineLocation.longitude
                                         sosMessage += "Offline SMS needs permission."
                                         smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
                                     }
+                                    if (meshReady) {
+                                        SosMesh.startAdvertising(context, offlineLocation.latitude, offlineLocation.longitude)
+                                    }
+                                    SosTrackingService.start(
+                                        context,
+                                        sosId,
+                                        user.name,
+                                        offlineLocation.latitude,
+                                        offlineLocation.longitude,
+                                        authToken,
+                                        cachedPhones
+                                    )
+                                    if (cachedPhones.isNotEmpty()) {
+                                        sosMessage += " Location updates will keep going to your saved responders."
+                                    }
+                                }
+                            }
+
+                            try {
+                                if (current == null) throw IllegalStateException("Location is no longer available. Refresh it and try again.")
+                                if (!online) {
+                                    sendOfflineSmsFirst(current)
                                 } else {
-                                    sosMessage += "No cached responder numbers yet — connect once to save them."
+                                    val token = authToken ?: throw IllegalStateException("Account is still syncing. Try again in a moment.")
+                                    // Internet is there: server call is the first priority.
+                                    val sosResult = ResQApi.createSos(token, current.latitude, current.longitude)
+                                    sosResponders = sosResult.responders
+                                    sosMessage = "Nearby responders found: ${sosResult.notified}. ${sosResult.delivery}."
+                                    // Layer 2 — SMS fallback: also text every responder's phone directly
+                                    val smsTargets = sosResult.responders.map { it.phone }.filter { it.isNotBlank() }
+                                    ResponderCache.save(context, smsTargets)
+                                    if (smsTargets.isNotEmpty()) {
+                                        val canSend = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+                                        val unavailable = SosSms.smsUnavailableReason(context)
+                                        if (unavailable != null) {
+                                            sosMessage += " $unavailable"
+                                        } else if (canSend) {
+                                            val sent = SosSms.send(context, smsTargets, user.name, current.latitude, current.longitude, sosId)
+                                            sosMessage += " SMS sent to $sent responder(s)."
+                                        } else {
+                                            smsPendingTargets = smsTargets
+                                            smsPendingLocation = current.latitude to current.longitude
+                                            sosMessage += " SMS backup needs permission."
+                                            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                        }
+                                    }
+                                    // Layer 3 — Bluetooth mesh broadcast
+                                    if (meshReady) {
+                                        SosMesh.startAdvertising(context, current.latitude, current.longitude)
+                                    }
+                                    // Keep pushing the live GPS position to cached responders
+                                    SosTrackingService.start(
+                                        context,
+                                        sosId,
+                                        user.name,
+                                        current.latitude,
+                                        current.longitude,
+                                        authToken,
+                                        smsTargets.ifEmpty { ResponderCache.load(context) }
+                                    )
+                                    sosSucceeded = true
+                                    sosOffline = false
+                                    val time = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date())
+                                    val coordinates = "%.5f, %.5f".format(Locale.US, current.latitude, current.longitude)
+                                    onSosSent(AlertRecord("SOS request", coordinates, time, "Saved to server"))
+                                }
+                            } catch (error: Exception) {
+                                if (online) {
+                                    // Internet was there, but the server call failed: fall back to SMS.
+                                    sendOfflineSmsFirst(current)
+                                } else {
+                                    sosSucceeded = false
+                                    sosOffline = true
+                                    sosResponders = emptyList()
+                                    sosMessage = "Offline SOS failed: ${error.message ?: "unknown error"}"
                                 }
                             } finally {
                                 sendingSos = false

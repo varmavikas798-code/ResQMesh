@@ -21,11 +21,12 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:allowBackup="true"
-        android:usesCleartextTraffic="true"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -59,14 +60,6 @@
         </receiver>
 
         <receiver
-            android:name=".data.SosMeshTestReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.resqnet.app.TEST_MESH_BEACON" />
-            </intent-filter>
-        </receiver>
-
-        <receiver
             android:name=".data.SmsResultReceiver"
             android:exported="false" />
 
@@ -88,6 +81,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="emergency_sos_listener" />
         </service>
+
+        <service
+            android:name=".data.SosTrackingService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
     </application>
 
 </manifest>

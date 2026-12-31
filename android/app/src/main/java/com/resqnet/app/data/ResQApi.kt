@@ -10,6 +10,9 @@ import java.net.URL
 
 data class AuthSession(val token: String, val user: User)
 
+/** Code returned by the backend in demo mode; blank in production. */
+data class RegistrationCodes(val emailOtp: String = "")
+
 /** A responder found near an SOS, with their live position. */
 data class SosResponder(
     val name: String,
@@ -31,7 +34,7 @@ class ResQApiException(val statusCode: Int, message: String) : IllegalStateExcep
 object ResQApi {
     private const val BASE_URL = "https://resqmesh-api-3g1c.onrender.com"
 
-    suspend fun register(user: User): String {
+    suspend fun register(user: User): RegistrationCodes {
         val apiPassword = bcryptCompatiblePassword(user.password)
         val result = request(
             "POST", "/auth/register",
@@ -42,13 +45,14 @@ object ResQApi {
                 .put("password", apiPassword)
                 .put("qualification", user.qualification)
         )
-        return result.optString("demo_otp").takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("The server did not return a demo verification code.")
+        return RegistrationCodes(emailOtp = result.optString("demo_otp", ""))
     }
 
-    suspend fun verify(email: String, otp: String): AuthSession = parseSession(
-        request("POST", "/auth/verify", JSONObject().put("email", email).put("otp", otp))
-    )
+    suspend fun verify(email: String, emailOtp: String, smsOtp: String): AuthSession {
+        val payload = JSONObject().put("email", email).put("otp", emailOtp)
+        if (smsOtp.isNotBlank()) payload.put("sms_otp", smsOtp)
+        return parseSession(request("POST", "/auth/verify", payload))
+    }
 
     suspend fun login(email: String, password: String): AuthSession = parseSession(
         request("POST", "/auth/login", JSONObject().put("email", email).put("password", bcryptCompatiblePassword(password)))
@@ -56,9 +60,9 @@ object ResQApi {
 
     suspend fun currentUser(token: String): User = parseUser(request("GET", "/me", JSONObject(), token))
 
-    suspend fun verifyPhone(token: String, idToken: String): User = parseUser(
+    suspend fun verifyPhone(token: String, idToken: String) {
         request("POST", "/auth/verify-phone", JSONObject().put("id_token", idToken), token)
-    )
+    }
 
     suspend fun requestDemoPhoneOtp(token: String, phone: String): String = request(
         "POST", "/auth/verify-phone-demo/request", JSONObject().put("phone", phone), token
@@ -68,9 +72,12 @@ object ResQApi {
         request("POST", "/auth/verify-phone-demo/confirm", JSONObject().put("otp", otp), token)
     )
 
-    suspend fun requestSmsOtp(token: String, phone: String): String = request(
-        "POST", "/auth/verify-phone-sms/request", JSONObject().put("phone", phone), token
-    ).optString("otp")
+    suspend fun requestSmsOtp(token: String, phone: String): String {
+        val result = request(
+            "POST", "/auth/verify-phone-sms/request", JSONObject().put("phone", phone), token
+        )
+        return result.optString("demo_otp", result.optString("otp", ""))
+    }
 
     suspend fun confirmSmsOtp(token: String, otp: String): User = parseUser(
         request("POST", "/auth/verify-phone-sms/confirm", JSONObject().put("otp", otp), token)
@@ -79,8 +86,11 @@ object ResQApi {
     /** Migrate a pre-backend local account, or sign into an account already present on the API. */
     suspend fun syncLocalAccount(user: User): AuthSession {
         return try {
-            val otp = register(user)
-            verify(user.email, otp)
+            val codes = register(user)
+            if (codes.emailOtp.isBlank()) {
+                throw IllegalStateException("Register and verify your email before signing in.")
+            }
+            verify(user.email, codes.emailOtp, "")
         } catch (error: ResQApiException) {
             if (error.statusCode != 409) throw error
             login(user.email, user.password)
@@ -139,6 +149,10 @@ object ResQApi {
             JSONObject().put("fcm_token", token),
             authToken
         )
+    }
+
+    suspend fun unregisterFcm(authToken: String) {
+        request("POST", "/fcm/unregister", JSONObject(), authToken)
     }
 
     private fun parseSession(json: JSONObject): AuthSession {

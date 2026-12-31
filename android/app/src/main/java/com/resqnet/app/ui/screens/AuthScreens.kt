@@ -199,24 +199,23 @@ fun LoginScreen(
 
 @Composable
 fun OtpScreen(
-    phone: String,
-    expectedOtp: String,
+    expectedEmailOtp: String,
     busy: Boolean = false,
     serverError: String? = null,
     onVerified: (String) -> Unit,
     onResend: () -> Unit,
     onBack: () -> Unit
 ) {
-    var code by remember { mutableStateOf("") }
+    var emailCode by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
     AuthContainer {
         Spacer(Modifier.height(12.dp))
-        Text("Verify your number", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("Enter the 6-digit code sent to +91 $phone", color = Slate, fontSize = 14.sp)
+        Text("Verify your email", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Enter the 6-digit code sent to your email.", color = Slate, fontSize = 14.sp)
 
-        Text(
-            "Demo mode — your OTP is $expectedOtp",
+        if (expectedEmailOtp.isNotBlank()) Text(
+            "Demo mode — Email OTP: $expectedEmailOtp",
             color = Red,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp,
@@ -228,20 +227,20 @@ fun OtpScreen(
                 .padding(12.dp)
         )
 
-        FieldLabel("One-time password")
+        FieldLabel("Email OTP")
         ResQField(
-            code,
-            { code = it.filter(Char::isDigit).take(6) },
-            "• • • • • •",
-            icon = Icons.Outlined.Lock,
+            emailCode,
+            { emailCode = it.filter(Char::isDigit).take(6) },
+            "••••••",
+            icon = Icons.Outlined.Email,
             keyboardType = KeyboardType.NumberPassword
         )
 
         ErrorText(serverError ?: error)
         Spacer(Modifier.height(24.dp))
         PrimaryButton(if (busy) "Verifying…" else "Verify & Continue", enabled = !busy) {
-            if (code.length != 6) error = "Enter the 6-digit code."
-            else { error = null; onVerified(code) }
+            if (emailCode.length != 6) error = "Enter the 6-digit code from your email."
+            else { error = null; onVerified(emailCode) }
         }
         Row(
             modifier = Modifier
@@ -259,7 +258,11 @@ fun OtpScreen(
                 "Resend OTP",
                 color = Red,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable(enabled = !busy) { code = ""; error = null; onResend() }
+                modifier = Modifier.clickable(enabled = !busy) {
+                    emailCode = ""
+                    error = null
+                    onResend()
+                }
             )
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
@@ -277,7 +280,7 @@ fun PhoneVerifyScreen(
     onVerify: (String) -> Unit,
     onSkip: () -> Unit
 ) {
-    var number by remember { mutableStateOf(if (phone.startsWith("+")) phone else "+") }
+    var number by remember { mutableStateOf(if (phone.startsWith("+")) phone else if (phone.length == 10) "+91$phone" else "+") }
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var resendSeconds by remember { mutableIntStateOf(0) }
@@ -320,14 +323,14 @@ fun PhoneVerifyScreen(
         } else {
             demoOtp?.let {
                 Text(
-                    "Demo mode — your SMS OTP is $it",
+                    "Demo mode — your email OTP is $it",
                     color = Red, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
                         .background(RedLight, RoundedCornerShape(12.dp))
                         .border(1.dp, RedBorder, RoundedCornerShape(12.dp)).padding(12.dp)
                 )
             }
-            FieldLabel("6-digit code from SMS")
+            FieldLabel("6-digit code from email")
             ResQField(
                 code,
                 { code = it.filter(Char::isDigit).take(6) },

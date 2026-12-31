@@ -14,11 +14,16 @@ import android.provider.Telephony
 import androidx.core.app.NotificationCompat
 import com.resqnet.app.MainActivity
 import com.resqnet.app.R
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.random.Random
 
 /** Shared screaming-alarm notification used by both FCM pushes and SOS SMS. */
 object SosAlarm {
     const val CHANNEL_ID = "resqnet_sos_channel_high"
+    const val UPDATE_CHANNEL_ID = "resqnet_sos_update"
 
     fun ensureChannel(context: Context, manager: NotificationManager) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -81,6 +86,47 @@ object SosAlarm {
 
         manager.notify(System.currentTimeMillis().toInt(), builder.build())
     }
+
+    /**
+     * Silent update for an already-alarming SOS: refreshes the coordinates in
+     * the responder's notification without sounding the alarm again.
+     */
+    fun showUpdate(context: Context, requester: String, latitude: Double, longitude: Double, sosId: String) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "ResQNet SOS location updates",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply { description = "Silent location updates for an active SOS" }
+            manager.createNotificationChannel(channel)
+        }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("alert_type", "sos")
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            sosId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_logo_mark)
+            .setContentTitle("SOS location updated")
+            .setContentText("$requester is now at %.4f, %.4f".format(Locale.US, latitude, longitude))
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "$requester moved to %.5f, %.5f (SOS #%s)".format(Locale.US, latitude, longitude, sosId)
+                )
+            )
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(pendingIntent)
+            .build()
+        manager.notify(sosId.hashCode(), notification)
+    }
 }
 
 /** Layer 2 — direct SMS fallback: victim's phone texts nearby responders with no internet. */
@@ -98,14 +144,52 @@ object SosSms {
         return null
     }
 
-    fun buildMessage(name: String, latitude: Double, longitude: Double): String {
+    private const val ID_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+    /** Stable per-emergency id so follow-up location updates can refresh one alert. */
+    fun newSosId(): String =
+        (1..6).map { ID_ALPHABET[Random.nextInt(ID_ALPHABET.length)] }.joinToString("")
+
+    fun buildMessage(name: String, latitude: Double, longitude: Double, sosId: String? = null): String {
         val mapLink = "https://maps.google.com/?q=$latitude,$longitude"
-        return "$MARKER $name needs help NOW! Location: $latitude,$longitude Map: $mapLink"
+        val id = if (sosId.isNullOrBlank()) "" else " #$sosId"
+        return "$MARKER $name needs help NOW!$id Location: $latitude,$longitude Map: $mapLink"
+    }
+
+    fun buildUpdateMessage(
+        name: String,
+        latitude: Double,
+        longitude: Double,
+        sosId: String,
+        seq: Int
+    ): String {
+        val mapLink = "https://maps.google.com/?q=$latitude,$longitude"
+        val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        return "$MARKER $name UPDATE $seq #$sosId Location: $latitude,$longitude Map: $mapLink ($time)"
     }
 
     /** Sends the SOS SMS to every phone number and returns how many were dispatched. */
-    fun send(context: Context, phones: List<String>, name: String, latitude: Double, longitude: Double): Int {
-        val message = buildMessage(name, latitude, longitude)
+    fun send(
+        context: Context,
+        phones: List<String>,
+        name: String,
+        latitude: Double,
+        longitude: Double,
+        sosId: String? = null
+    ): Int = sendRaw(context, phones, buildMessage(name, latitude, longitude, sosId))
+
+    /** Sends a follow-up "current location changed" SMS for an active SOS. */
+    fun sendUpdate(
+        context: Context,
+        phones: List<String>,
+        name: String,
+        latitude: Double,
+        longitude: Double,
+        sosId: String,
+        seq: Int
+    ): Int = sendRaw(context, phones, buildUpdateMessage(name, latitude, longitude, sosId, seq))
+
+    private fun sendRaw(context: Context, phones: List<String>, message: String): Int {
         val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             context.getSystemService(SmsManager::class.java)
         } else {
@@ -159,7 +243,9 @@ class SmsSosReceiver : BroadcastReceiver() {
         val body = if (pduBody.contains(SosSms.MARKER)) pduBody else readLatestInbox(context).orEmpty()
         if (!body.contains(SosSms.MARKER)) return
 
-        val requester = Regex("${SosSms.MARKER}\\s*(.+?)\\s+needs").find(body)?.groupValues?.get(1)?.take(40) ?: "Someone"
+        val requester = Regex("${SosSms.MARKER}\\s*(.+?)\\s+(?:needs|UPDATE)")
+            .find(body)?.groupValues?.get(1)?.take(40) ?: "Someone"
+        val sosId = Regex("#([A-Za-z0-9]{4,16})").find(body)?.groupValues?.get(1)
         val coordinates = Regex("(-?\\d+\\.\\d+)\\s*,\\s*(-?\\d+\\.\\d+)").find(body)?.groupValues
         val latitude = coordinates?.get(1)?.toDoubleOrNull() ?: return
         val longitude = coordinates?.get(2)?.toDoubleOrNull() ?: return
@@ -174,11 +260,19 @@ class SmsSosReceiver : BroadcastReceiver() {
             )
         )
 
-        SosAlarm.show(
-            context,
-            "🚨 EMERGENCY SOS! (via SMS)",
-            "$requester needs urgent help! 📍 Location: %.4f, %.4f".format(Locale.US, latitude, longitude)
-        )
+        val isUpdate = sosId != null && SosSeen.has(context, sosId)
+        if (isUpdate) {
+            // Same emergency, newer coordinates: refresh silently instead of
+            // sounding the screaming alarm again.
+            SosAlarm.showUpdate(context, requester, latitude, longitude, sosId!!)
+        } else {
+            if (sosId != null) SosSeen.mark(context, sosId)
+            SosAlarm.show(
+                context,
+                "🚨 EMERGENCY SOS! (via SMS)",
+                "$requester needs urgent help! 📍 Location: %.4f, %.4f".format(Locale.US, latitude, longitude)
+            )
+        }
     }
 
     private fun readLatestInbox(context: Context): String? {
@@ -201,5 +295,50 @@ class SmsSosReceiver : BroadcastReceiver() {
         } catch (_: Exception) {
             null
         }
+    }
+}
+
+/** Remembers which SOS ids this phone already alarmed for, so SMS updates stay silent. */
+private object SosSeen {
+    private const val PREF = "resqnet_sos_seen"
+    private const val KEY_IDS = "ids"
+    private const val TTL_MS = 60 * 60 * 1000L
+
+    fun has(context: Context, sosId: String): Boolean {
+        val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val ids = try {
+            JSONObject(prefs.getString(KEY_IDS, "{}") ?: "{}")
+        } catch (_: Exception) {
+            return false
+        }
+        val stale = mutableListOf<String>()
+        val keys = ids.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (now - ids.optLong(key, 0L) > TTL_MS) stale.add(key)
+        }
+        stale.forEach { ids.remove(it) }
+        if (stale.isNotEmpty()) prefs.edit().putString(KEY_IDS, ids.toString()).apply()
+        return ids.optLong(sosId, 0L) > 0
+    }
+
+    fun mark(context: Context, sosId: String) {
+        val prefs = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val ids = try {
+            JSONObject(prefs.getString(KEY_IDS, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val now = System.currentTimeMillis()
+        val stale = mutableListOf<String>()
+        val keys = ids.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (now - ids.optLong(key, 0L) > TTL_MS) stale.add(key)
+        }
+        stale.forEach { ids.remove(it) }
+        ids.put(sosId, now)
+        prefs.edit().putString(KEY_IDS, ids.toString()).apply()
     }
 }

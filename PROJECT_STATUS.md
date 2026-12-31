@@ -44,7 +44,10 @@ Emergency SOS app with 3 communication layers:
 
 ## Key lessons / gotchas
 - NEVER import `src/db` at module top-level without lazy init (Vercel build crashes)
-- API `POST /auth/register` returns demo OTP directly (no email service yet)
+- API `POST /auth/register` sends one email OTP (Gmail SMTP via `SMTP_USER` +
+  `SMTP_PASSWORD` App Password); `/auth/verify` needs only `otp` (`sms_otp` is
+  optional for old rows). Demo mode returns only `demo_otp`
+- Phone verify (`/auth/verify-phone-sms/request`) also sends its code by email
 - bcrypt 72-byte limit handled by SHA-256 fallback in ResQApi.kt
 - Responders appear ONLY within 3km of phone GPS — empty list elsewhere is CORRECT
 - Demo accounts' coords are near Hyderabad; relocate via `/responders/location` if testing elsewhere
@@ -54,5 +57,5 @@ Emergency SOS app with 3 communication layers:
 1. Rebuild APK with latest commits (c42688c live Responders tab + af62d7d timeouts) and test on phones
 2. sujatha's device: fix location sync (GPS permission / cold start)
 3. Optional: keep-alive pinger for Render; paid hosting for real use
-4. Future features: OTP via email, Google Maps view of alerts, SOS resolution workflow,
+4. Future features: Google Maps view of alerts, SOS resolution workflow,
    push delivery confirmation, README for GitHub
